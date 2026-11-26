@@ -638,7 +638,8 @@ PTH_IMPORT_RE = re.compile(r"^import[ \t]")
 PTH_DANGER_RE = re.compile(
     r"b64decode|b85decode|\bzlib\b|\bmarshal\b|\burlopen\b|\burllib\b|\brequests\b|\bsocket\b|\bsubprocess\b|"
     r"\bos\.system\b|\bpopen\b|bytes\.fromhex|codecs\.decode|\bexec\s*\(\s*(?!['\"])|\beval\s*\(\s*(?!['\"])|"
-    r"\bcompile\s*\(\s*(?!['\"])|__import__\s*\(\s*['\"](?:base64|zlib|marshal|subprocess|socket|urllib|requests|codecs)['\"]|https?://")
+    r"\bcompile\s*\(\s*(?!['\"])|__import__\s*\(\s*['\"](?:base64|zlib|marshal|subprocess|socket|urllib|requests|codecs)['\"]")
+PTH_WRITE_RE = re.compile(r"\bshutil\.(?:copy\w*|move|rmtree)\b|\bos\.(?:replace|rename|remove|unlink)\b|\bcopy2\b|open\s*\([^)]{0,80}['\"][wa]b?['\"]")
 PTH_MOD_RE = re.compile(r"(?:^import[ \t]+|;\s*import[ \t]+|__import__\s*\(\s*['\"])([A-Za-z_][\w]*)")
 
 
@@ -658,6 +659,12 @@ def _scan_pth(text, path, findings, info, pkg=""):
             findings.append(_item("CRITICAL", "pth_payload", ".pth Startup Payload",
                                   "A .pth line decodes / execs / spawns / talks to the network on every interpreter start",
                                   path, n, d.group(0), line))
+            findings[-1]["runs_at"] = CTX_STARTUP
+        elif PTH_WRITE_RE.search(line):
+            w = PTH_WRITE_RE.search(line)
+            findings.append(_item("MEDIUM", "pth_fs_write", ".pth Startup File Write",
+                                  "A .pth line copies / replaces / deletes files on every interpreter start "
+                                  "(package-override shims do this; so would persistence)", path, n, w.group(0), line))
             findings[-1]["runs_at"] = CTX_STARTUP
     sub_f, sub_i = [], []
     _scan_text(text, path, sub_f, sub_i, CTX_STARTUP, pkg)

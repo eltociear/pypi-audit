@@ -87,6 +87,12 @@ class Controls(unittest.TestCase):
                 r = load(name)
                 self.assertEqual(r["risk_level"], "SAFE", [(f["id"], f["file"], f["line"]) for f in r["findings"]])
 
+    def test_pth_override_shim_is_medium(self):
+        # a package-override shim: copies files at every start, URL only in a message string
+        r = load("med-pth-override-shim")
+        self.assertEqual(r["risk_level"], "MEDIUM", [(f["id"], f["severity"]) for f in r["findings"]])
+        self.assertEqual({f["id"] for f in r["findings"]}, {"pth_fs_write"})
+
     def test_pth_capability_is_reported(self):
         r = load("ok-distutils-pth")
         self.assertIn("pth_exec", {f["id"] for f in r["info"]})
