@@ -133,7 +133,6 @@ PATTERNS = {
              r"/dev/tcp/[\w.\-]+/\d+",
              r"bash\s+-i\s*>&",
              r"\bnc(?:at)?\s+(?:-\w+\s+)*-e\s+/bin/(?:ba)?sh",
-             r"os\.dup2\s*\(\s*\w+\.fileno\s*\(\s*\)\s*,\s*[012]\s*\)",
          ]},
         {"id": "destructive", "name": "Destructive Payload",
          "desc": "Wipes the home directory / filesystem",
@@ -298,6 +297,9 @@ DOWNLOAD_RE = re.compile(r"\burlretrieve\s*\(|\burlopen\s*\(|\brequests\.get\s*\
 DYN_EXEC_RE = re.compile(r"(?:subprocess\.\w+|Popen|os\.system|os\.startfile|os\.exec\w+)\s*\(\s*\[?\s*(?!['\"\[]|sys\.executable|cmd\b|args\b|command\b)[\w.]+")
 CLIP_SET_RE = re.compile(r"\bpyperclip\.copy\s*\(|SetClipboardData|\bclipboard_append\s*\(|\bpbcopy\b|xclip\s+-selection")
 ADDR_RE = re.compile(r"(?:\^?\(?\??(?:bc1|\[13\]|1\|3)[^\n]{0,40}\[a-[zA-Z][^\n]{0,20}\]\{2[0-9],|0x\[a-fA-F0-9\]\{40\}|\[48\]\[0-9AB\]|T\[A-Za-z1-9\]\{33\}|\[LM3\]\[a-km-zA-HJ-NP-Z1-9\])")
+SOCK_CONNECT_RE = re.compile(r"\.connect\s*\(\s*\(|socket\.create_connection\s*\(")
+DUP2_RE = re.compile(r"os\.dup2\s*\(\s*(\w+)\.fileno\s*\(\s*\)\s*,\s*[012]\s*\)")
+SHELL_SPAWN_RE = re.compile(r"pty\.spawn\s*\(|['\"]/bin/(?:ba|z)?sh['\"]|['\"](?:ba)?sh['\"]\s*,\s*['\"]-i['\"]|cmd\.exe")
 TEST_PATH_RE = re.compile(r"(?:^|/)(?:tests?|testing|__tests__|examples?|docs?|doc_src|benchmarks?|demos?|samples?)/|"
                           r"(?:^|/)(?:test_[^/]*|[^/]*_test|conftest)\.py$", re.IGNORECASE)
 PLACEHOLDER_RE = re.compile(r"(?:\b(?:your|my)[-_]|xxxx|<[\w-]+>|\{[\w-]+\}|\b123456\b|example|\.\.\.)", re.IGNORECASE)
@@ -582,6 +584,12 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
         local.append(_item("CRITICAL", "env_exfil", "Environment Exfiltration",
                            "Walks every environment variable, encodes it and sends it to a collector (ctx shape)",
                            path, 0, "", "file-level combination"))
+    # socket wired onto stdin/stdout/stderr + a shell: the classic python reverse shell. dup2 of a
+    # temp file onto fd 2 alone is output capture (test harnesses, compilers).
+    if ("reverse_shell" not in live and "dup2" in low and SOCK_CONNECT_RE.search(masked) and DUP2_RE.search(masked)
+            and SHELL_SPAWN_RE.search(masked)):
+        local.append(_item("CRITICAL", "reverse_shell", "Reverse Shell",
+                           "Connects a socket, dup2()s it onto stdio and spawns a shell", path, 0, "", "file-level combination"))
     if "dns_exfil" in live and "credential_read" in ids:
         local.append(_item("CRITICAL", "credential_exfil", "Credential Exfiltration over DNS",
                            "Reads a credential store and encodes data into DNS lookups (torchtriton shape)",
@@ -720,9 +728,9 @@ def build_time_files(files):
                 if f:
                     out[f] = CTX_INSTALL
             if d:
-                for p in files:
+                for p in files:  # on sys.path during the build: their top level runs if imported
                     if p.startswith(d + "/") and p.endswith(".py"):
-                        out.setdefault(p, CTX_INSTALL)
+                        out.setdefault(p, "install-module")
         for sec, key, default in (("tool.hatch.build.hooks.custom", "path", "hatch_build.py"),
                                   ("tool.hatch.build.targets.wheel.hooks.custom", "path", "hatch_build.py"),
                                   ("tool.pdm.build", "custom-hook", "pdm_build.py")):
