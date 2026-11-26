@@ -93,6 +93,11 @@ class Controls(unittest.TestCase):
         self.assertEqual(r["risk_level"], "MEDIUM", [(f["id"], f["severity"]) for f in r["findings"]])
         self.assertEqual({f["id"] for f in r["findings"]}, {"pth_fs_write"})
 
+    def test_shipped_shell_script_is_medium(self):
+        # post-freeze fix: the only held-out false-positive class (dataset / template scripts)
+        r = load("med-shipped-shell-script")
+        self.assertEqual(r["risk_level"], "MEDIUM", [(f["id"], f["severity"]) for f in r["findings"]])
+
     def test_pth_capability_is_reported(self):
         r = load("ok-distutils-pth")
         self.assertIn("pth_exec", {f["id"] for f in r["info"]})

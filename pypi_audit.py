@@ -539,6 +539,13 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
     if is_py:
         for pid in NEED_EXEC_ON_LINE & ids:
             demote(pid, "string only: not passed to exec/subprocess", lambda f: not EXEC_SINK_RE.search(line_of(f)))
+    # a shell script shipped inside a package (dataset fetchers, CI templates) runs only when a
+    # person runs it: pipe-to-shell there is MEDIUM, not a finding that fails CI.
+    if "download_execute" in ids and not is_py and ctx not in (CTX_INSTALL, CTX_STARTUP):
+        for f in local:
+            if f["id"] == "download_execute" and f["severity"] == "CRITICAL":
+                f["severity"] = "MEDIUM"
+                f["description"] += " [shipped shell script, runs only when invoked by hand]"
     if "env_exfil" in ids and not has_net:
         demote("env_exfil", "no network sink in file")
     if "exfil_host" in ids:

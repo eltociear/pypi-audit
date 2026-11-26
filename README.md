@@ -89,6 +89,8 @@ time runs them.
 | Cryptominer (`stratum+tcp://`, `xmrig`, `--donate-level`, known pools) | HIGH |
 | Crypto clipper (clipboard write + wallet-address regex in the same file) | HIGH |
 | Unverified network I/O in `setup.py` / a build backend | MEDIUM |
+| `.pth` line that copies / replaces / deletes files at every start (package-override shims) | MEDIUM |
+| `curl \| sh` in a shell script shipped as package data (runs only if a person runs it) | MEDIUM |
 | Raw public-IP URL, TLS verification off, rc-file / cron / Run-key persistence (install / startup time only) | MEDIUM |
 
 Capabilities that popular packages use every day are reported as INFO (`--verbose`) and never
@@ -98,7 +100,21 @@ environment walks, clipboard access, PyArmor runtimes, embedded blobs.
 
 ## Calibrated, not noisy
 
-__CALIBRATION__
+A scanner that flags every `subprocess`, every `verify=False` and every `~/.netrc` read gets
+switched off within a day. Measured on the most-downloaded PyPI packages (latest sdist +
+wheel of each):
+
+| | Calibration (1,375) | **Held-out** (800, never tuned against) |
+| --- | --- | --- |
+| Naive, context-free signature pass | 111 (8.1%) | 53 (6.6%) |
+| Naive + capability rules (credential paths, dynamic exec, setup.py exec/network, any `.pth` import) | 320 (23.3%) | 128 (16.0%) |
+| pypi-audit, HIGH+ | 3 → **0** after calibration | **2 (0.25%)** with frozen rules |
+
+Calibration = top 1,200 by downloads plus every sdist-only or `.pth`-shipping package in ranks
+2,001-5,000 (176). Held-out = ranks 1,201-2,000, scanned once after the rules were frozen. Both
+held-out hits were shell scripts shipped as package data (a dataset fetcher and a CI template)
+that pipe a well-known installer into a shell. They are MEDIUM since a post-freeze fix, and the
+2 / 800 figure is the one we stand by.
 
 **Full results: [FINDINGS.md](FINDINGS.md).**
 
@@ -149,7 +165,7 @@ r = pypi_audit.audit_pypi("requests")
 r["risk_level"], r["findings"], r["pth_files"], r["build_files"]
 ```
 
-Tests: `python3 -m unittest` (__TESTS__). Corpus run: `scripts/bulk_scan.py`.
+Tests: `python3 -m unittest` (14 tests: 17 inert malicious canaries modelled on the incidents above, 17 benign controls modelled on real packages, 2 MEDIUM-only shapes, plus unit checks). Corpus run: `scripts/bulk_scan.py`.
 
 ## Limits
 
