@@ -33,11 +33,13 @@ EXPECT = {
     "mal-inline-backend": ("CRITICAL", "exfil_host"),             # PEP 517 in-tree backend
     "mal-hatch-hook": ("CRITICAL", "credential_exfil"),           # hatch custom build hook
     "mal-env-dump-import": ("CRITICAL", "env_exfil"),
+    "mal-setup-imported-module": ("CRITICAL", "exfil_host"),     # module setup.py imports
 }
 # a finding the canary must carry, with the execution context that escalated it
 RUNS_AT = {
     "mal-w4sp-setup": "install", "mal-torchtriton-dns": "import", "mal-pth-payload": "startup",
     "mal-pth-module": "startup", "mal-inline-backend": "install", "mal-env-dump-import": "import",
+    "mal-setup-imported-module": "install",
 }
 
 

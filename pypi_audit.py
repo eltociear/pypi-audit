@@ -49,6 +49,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 __version__ = "0.1.0"
 
@@ -57,8 +58,9 @@ CODE_EXT = (".py", ".pyw", ".sh", ".bash", ".ps1", ".bat", ".cmd")
 MAX_FILE = 1500000       # bytes; larger files are generated tables / vendored data - skipped
 MAX_TOTAL = 40000000     # bytes of text scanned per distribution
 MAX_SDIST = 120000000    # bytes; bigger sdists are skipped (reported)
-SDIST_WITH_WHEEL = 25000000  # with a wheel available, bigger sdists are skipped
+SDIST_WITH_WHEEL = 8000000   # with a wheel available, bigger sdists are skipped
 FULL_WHEEL = 4000000     # wheels up to this size are downloaded whole, bigger ones by range
+PARALLEL = 4             # concurrent range requests per file
 LONG_LINE = 65536        # lines longer than this are scanned in overlapping windows
 WIN, OVERLAP = 8192, 1024
 
@@ -106,7 +108,7 @@ PATTERNS = {
     "critical": [
         {"id": "download_execute", "name": "Download & Execute",
          "desc": "Fetches remote content and runs it (pipe to shell, exec of a downloaded body)",
-         "needles": ["curl", "wget", "urlopen", "requests.", "iex", "invoke-expression", "powershell", "httpx"],
+         "needles": ["curl", "wget", "iex", "invoke-expression", "powershell", "exec", "eval"],
          "regexes": [
              r"curl\s+[^\n|;\"']{0,300}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|python[\d.]*)\b",
              r"wget\s+[^\n|;\"']{0,300}\|\s*(?:sudo\s+)?(?:sh|bash|zsh|python[\d.]*)\b",
@@ -126,7 +128,7 @@ PATTERNS = {
          ]},
         {"id": "reverse_shell", "name": "Reverse Shell",
          "desc": "Spawns an interactive shell bound to a network socket",
-         "needles": ["/dev/tcp", "bash -i", "dup2", "pty.spawn", "nc ", "ncat "],
+         "needles": ["/dev/tcp", "bash", "dup2", "/bin/"],
          "regexes": [
              r"/dev/tcp/[\w.\-]+/\d+",
              r"bash\s+-i\s*>&",
@@ -135,14 +137,14 @@ PATTERNS = {
          ]},
         {"id": "destructive", "name": "Destructive Payload",
          "desc": "Wipes the home directory / filesystem",
-         "needles": ["rm ", "rmtree"],
+         "needles": ["rm -", "rm\t", "rmtree"],
          "regexes": [
              r"rm\s+-[a-zA-Z]*r[a-zA-Z]*f?\s+(?:--no-preserve-root\s+)?(?:~|\$HOME|/)(?:\s|[\"'`;]|$)",
              r"rmtree\s*\(\s*(?:os\.path\.expanduser\s*\(\s*['\"]~['\"]\s*\)|Path\.home\s*\(\s*\)|['\"](?:/|C:\\\\|~)['\"])\s*[,)]",
          ]},
         {"id": "worm_propagation", "name": "Self-Propagation (Worm)",
          "desc": "Uses stolen registry/GitHub tokens to republish packages or harvest more secrets",
-         "needles": ["upload.pypi.org", "twine", "trufflehog"],
+         "needles": ["upload.pypi.org", ".pypirc", "pypi_token", "twine_password", "trufflehog"],
          "regexes": [
              r"upload\.pypi\.org/legacy[^\n]{0,200}(?:\.pypirc|PYPI_TOKEN|TWINE_PASSWORD|pypi-Ag)",
              r"(?:\.pypirc|PYPI_TOKEN|TWINE_PASSWORD)[^\n]{0,200}(?:upload\.pypi\.org|twine\s+upload)",
@@ -154,7 +156,7 @@ PATTERNS = {
         {"id": "exfil_host", "name": "Exfiltration Endpoint",
          "desc": "Hard-codes a webhook / paste / tunnel / OAST collector host",
          "needles": ["discord", "telegram", "slack.com", "webhook.site", "pipedream", "request", "beeceptor",
-                     "paste", "transfer.sh", "file.io", "ngrok", "trycloudflare", "serveo", "localtunnel",
+                     "paste", "hastebin", "transfer.sh", "file.io", "ngrok", "trycloudflare", "serveo", "localtunnel",
                      "oast", "interact", "burpcollaborator", "canarytokens", "dnslog", "ceye", "requestrepo"],
          "regexes": [EXFIL_HOST]},
         {"id": "obfuscated_exec", "name": "Exec of Encoded Payload",
@@ -172,11 +174,13 @@ PATTERNS = {
          ]},
         {"id": "whitespace_hiding", "name": "Whitespace-Hidden Code",
          "desc": "Code pushed hundreds of columns to the right so it is off-screen in an editor (W4SP setup.py trick)",
-         "needles": ["      "],
+         "needles": [" " * 100, "\t" * 50],
          "regexes": [r"\S[ \t]{200,};?\s*(?:exec|eval|__import__|import\s|from\s+\w+\s+import|os\.system|subprocess)\b"]},
         {"id": "stealer", "name": "Browser / Discord / Wallet Theft",
          "desc": "Targets browser credential stores, Discord tokens, crypto-wallet storage or the Keychain",
-         "needles": ["login data", "local state", "discord", "dqw4w9wgxcq", "exodus", "electrum", "wallet",
+         "needles": ["login data", "local extension settings", "cookies", "discord", "dqw4w9wgxcq", "mfa", "{27}",
+                     "exodus", "atomic", "electrum", "ethereum", "wallet.dat", "seed.seco", "bfnaelmomeimhlpmgjnjophhpkkoljpa",
+                     "hnfanknocfeofbddgcijnmhnfnkdnaad", "ibnejdfjmmkpcnlpebklmnkoeoihofec", "egjidjbpglichdcondbcbdnbeeppgdph",
                      "solana", "find-generic-password", "nkbihfbeogaeaoehlefnkodbefgpgknn", "cookies", "mfa."],
          "regexes": [
              r"nkbihfbeogaeaoehlefnkodbefgpgknn|bfnaelmomeimhlpmgjnjophhpkkoljpa|hnfanknocfeofbddgcijnmhnfnkdnaad|ibnejdfjmmkpcnlpebklmnkoeoihofec|egjidjbpglichdcondbcbdnbeeppgdph",
@@ -196,9 +200,9 @@ PATTERNS = {
                      r"\b(?:xmr|etc|rvn|eth)\w*\.nanopool\.org\b", r"\b\w+\.2miners\.com\b"]},
         {"id": "dns_exfil", "name": "DNS Exfiltration",
          "desc": "Encodes host / user / file data into a DNS name (dependency-confusion beacon, torchtriton shape)",
-         "needles": ["gethostbyname", "getaddrinfo", "dns.resolver", "resolve("],
+         "needles": ["gethostbyname", "getaddrinfo", "resolver."],
          "regexes": [
-             r"(?:gethostbyname(?:_ex)?|getaddrinfo|dns\.resolver\.(?:resolve|query)|resolver\.(?:resolve|query))\s*\([^\n]{0,200}(?:gethostname\s*\(|getuser\s*\(|getlogin\s*\(|uname\s*\(|node\s*\(\s*\)|hexlify|\.hex\s*\(|b32encode|b64encode|b16encode|environ)",
+             r"(?:gethostbyname(?:_ex)?|getaddrinfo|dns\.resolver\.(?:resolve|query)|resolver\.(?:resolve|query))\s*\((?=[^\n]{0,300}['\"]\.[\w-]+\.[\w.-]+['\"])[^\n]{0,200}(?:gethostname\s*\(|getuser\s*\(|getlogin\s*\(|uname\s*\(|node\s*\(\s*\)|hexlify|\.hex\s*\(|b32encode|b64encode|b16encode|environ)",
              r"(?:gethostbyname(?:_ex)?|getaddrinfo|dns\.resolver\.(?:resolve|query))\s*\(\s*f?['\"][^'\"\n]{0,40}\{[^}\n]{1,80}\}\.[\w-]+\.[\w.-]+['\"]",
          ]},
         {"id": "credential_exfil", "name": "Credential Exfiltration",
@@ -221,7 +225,7 @@ PATTERNS = {
          "needles": ["http"], "regexes": [RAW_IP_URL]},
         {"id": "persistence_write", "name": "Persistence Write",
          "desc": "Writes shell rc files, authorized_keys, autostart, cron, LaunchAgents or the Run registry key",
-         "needles": ["bashrc", "zshrc", "profile", "authorized_keys", "launchagents", "autostart", "crontab",
+         "needles": ["bashrc", "zshrc", "bash_profile", "zprofile", "authorized_keys", "launchagents", "autostart", "crontab", "/etc/cron",
                      "currentversion\\\\run", "currentversion\\run", "startup", "systemd"],
          "regexes": [
              r"(?:open|write_text|copy\w*|rename|move)\s*\([^\n]{0,160}(?:\.bashrc|\.zshrc|\.bash_profile|\.zprofile|authorized_keys|LaunchAgents|\.config[/\\\\]+autostart|systemd[/\\\\]+user|/etc/cron|Start Menu[/\\\\]+Programs[/\\\\]+Startup)",
@@ -230,7 +234,7 @@ PATTERNS = {
          ]},
         {"id": "tls_disabled", "name": "TLS Verification Disabled",
          "desc": "Turns certificate checking off",
-         "needles": ["unverified", "verify=false", "cert_none", "insecure", "no-check-certificate"],
+         "needles": ["unverified", "verify", "cert_none", "insecure", "no-check-certificate"],
          "regexes": [r"_create_unverified_context\b", r"\bverify\s*=\s*False\b", r"CERT_NONE\b",
                      r"\bcurl\s+[^\n]{0,200}(?:\s-k\b|--insecure)", r"wget\s+[^\n]{0,200}--no-check-certificate"]},
     ],
@@ -245,11 +249,11 @@ PATTERNS = {
                      r"(?<![\w.-])\.gitconfig\b"]},
         {"id": "process_spawn", "name": "Process Spawning",
          "desc": "subprocess / os.system (compilers, git, CLIs, binary wrappers)",
-         "needles": ["subprocess", "os.system", "popen", "spawn"],
+         "needles": ["subprocess", "os.system", "os.popen", "popen"],
          "regexes": [r"\bsubprocess\.\w+\s*\(", r"\bos\.system\s*\(", r"\bos\.popen\s*\(", r"\bPopen\s*\("]},
         {"id": "network", "name": "Network Access",
          "desc": "Makes outbound HTTP / DNS / socket calls",
-         "needles": ["requests.", "urlopen", "urllib2", "urlretrieve", "connection(", "httpx", "aiohttp", "urllib3",
+         "needles": ["requests.", "urlopen", "urllib2", "urlretrieve", "connection", "httpx", "aiohttp", "urllib3",
                      "pycurl", "socket.", "gethostbyname", "getaddrinfo", "dns.resolver", "smtplib", "ftplib", "curl", "wget",
                      "invoke-webrequest", "downloadfile", "sendto"],
          "regexes": [NET_SEND]},
@@ -267,7 +271,7 @@ PATTERNS = {
          "regexes": [r"__pyarmor__|pyarmor_runtime"]},
         {"id": "clipboard", "name": "Clipboard Access",
          "desc": "Reads or writes the clipboard",
-         "needles": ["clipboard", "pyperclip"],
+         "needles": ["clipboard", "pyperclip", "pbpaste", "pbcopy", "xclip"],
          "regexes": [r"\bpyperclip\.(?:paste|copy)\s*\(", r"win32clipboard\.\w+", r"\bclipboard_(?:get|append)\s*\(",
                      r"\bGetClipboardData\b|\bSetClipboardData\b", r"\bpbpaste\b|\bpbcopy\b|xclip\s+-selection"]},
     ],
@@ -421,6 +425,62 @@ def _prep(text):
 # ---------------------------------------------------------------------------
 # File scan
 # ---------------------------------------------------------------------------
+SUSPECT_NEEDLES = ("herokuapp", "repl.co", "glitch.me", "workers.dev", ".onion", "000webhost", ".ngrok")
+
+
+def _newlines(text):
+    return [m.start() for m in re.finditer("\n", text)]
+
+
+def _matches(text, low, nl, groups):
+    """Yield (sev, group, rxs, line_no, line_text, match) for every regex hit, scanning only the
+    lines that contain one of the group's needles (all regexes are line-bounded). Python's re has
+    no literal-prefix speedup for big case-insensitive alternations; this keeps it linear-ish."""
+    nlen = len(nl)
+    cand_cache = {}
+    for sev, pg, rxs in groups:
+        lines = set()
+        for nd in pg["needles"]:
+            hit = cand_cache.get(nd)
+            if hit is None:
+                hit = []
+                i = low.find(nd)
+                while i >= 0:
+                    li = bisect.bisect_left(nl, i)
+                    hit.append(li)
+                    if li >= nlen:
+                        break
+                    i = low.find(nd, nl[li] + 1)
+                cand_cache[nd] = hit
+            lines.update(hit)
+        for li in sorted(lines):
+            a = nl[li - 1] + 1 if li >= 1 else 0
+            b = nl[li] if li < nlen else len(text)
+            line = text[a:b]
+            for rx in rxs:
+                m = rx.search(line)
+                if m:
+                    yield sev, pg, rxs, li + 1, line, m
+
+
+def _near(text, rxs, span):
+    """True if every regex matches and some choice of one match each fits within `span` lines
+    (download, chmod and exec in one code path, not scattered across a 2,000-line CLI)."""
+    hits = []
+    for rx in rxs:
+        lines = sorted({text.count("\n", 0, m.start()) for m in rx.finditer(text)})
+        if not lines:
+            return False
+        hits.append(lines)
+    for anchor in hits[0]:
+        if all(any(abs(x - anchor) <= span for x in h) for h in hits[1:]):
+            lo = min([anchor] + [min(x for x in h if abs(x - anchor) <= span) for h in hits[1:]])
+            hi = max([anchor] + [max(x for x in h if abs(x - anchor) <= span) for h in hits[1:]])
+            if hi - lo <= span:
+                return True
+    return False
+
+
 def _scan_text(text, path, findings, info, ctx=None, pkg=""):
     """Scan one file. ctx: None (runtime module) | 'install' | 'startup' (whole file runs
     automatically) | 'import' (module whose top-level code runs on import) |
@@ -428,46 +488,32 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
     text, blobs = _prep(text)
     low = text.lower()
     is_py = path.endswith((".py", ".pyw", ".pth")) or "." not in posixpath.basename(path)
-    groups = [(s, pg, rxs) for s, pg, rxs in _GROUPS if any(nd in low for nd in pg["needles"])]
     if blobs:
         info.append(_item("INFO", "embedded_blob", "Embedded Encoded Blob",
                           "%d encoded run(s) of 4 KB or more (data, fonts, wheels-in-wheels)" % blobs, path, 0, "", ""))
-    if not groups:
-        return
-    scored = any(s != "info" for s, _, _ in groups)
+    groups = _GROUPS
     top = []
-    if is_py and scored and not path.endswith(".pth"):
-        masked, top = _mask_python(text)
-    else:
-        masked = text
-    nl = None
+    masked = text
+    if is_py and not path.endswith(".pth"):
+        # tokenizing is the expensive part: only when a scored signature hits the raw text
+        scored = [g for g in _GROUPS if g[0] != "info"]
+        if next(_matches(text, low, _newlines(text), scored), None) is not None:
+            masked, top = _mask_python(text)
+    nl = _newlines(masked)
     local, seen = [], set()
-    for sev, pg, rxs in groups:
+    for sev, pg, rxs, n, line, m in _matches(masked, low, nl, groups):
         pid = pg["id"]
-        once = pid in LINE_ONCE
-        for rx in rxs:
-            if once and (pid, 0) in seen:
-                break
-            for m in rx.finditer(masked):
-                if nl is None:
-                    nl = [mm.start() for mm in re.finditer("\n", masked)]
-                n = bisect.bisect_left(nl, m.start()) + 1
-                key = (pid, n)
-                if key in seen:
-                    continue
-                seen.add(key)
-                a = nl[n - 2] + 1 if n >= 2 else 0
-                b = nl[n - 1] if n - 1 < len(nl) else len(masked)
-                line = masked[a:b]
-                ctxt = line if len(line) <= 400 else line[max(0, m.start() - a - 100):m.start() - a + 200]
-                local.append(_item(sev.upper(), pid, pg["name"], pg["desc"], path, n, m.group(0), ctxt))
-                if once:
-                    seen.add((pid, 0))
-                    break
+        if (pid, n) in seen or (pid, 0) in seen:
+            continue
+        seen.add((pid, n))
+        if pid in LINE_ONCE:
+            seen.add((pid, 0))
+        ctxt = line if len(line) <= 400 else line[max(0, m.start() - 100):m.start() + 200]
+        local.append(_item(sev.upper(), pid, pg["name"], pg["desc"], path, n, m.group(0), ctxt))
     if not local:
         return
     ids = {f["id"] for f in local}
-    has_net = bool(NET_RE.search(masked))
+    has_net = "network" in ids
     auto = ctx in (CTX_INSTALL, CTX_STARTUP)
 
     def demote(pid, why, cond=lambda f: True):
@@ -477,11 +523,15 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
                 f["description"] += " [%s]" % why
 
     def line_of(f):
-        if not f["line"] or nl is None:
+        if not f["line"]:
             return ""
         a = nl[f["line"] - 2] + 1 if f["line"] >= 2 else 0
         b = nl[f["line"] - 1] if f["line"] - 1 < len(nl) else len(masked)
         return masked[a:b]
+
+    run_lines = None
+    if ctx in (CTX_IMPORT, "startup-module", "install-module") and top:
+        run_lines = _toplevel_lines(top, masked.count("\n") + 1)
 
     # ---- demotions: text that is shown, not run --------------------------------------
     if is_py:
@@ -506,6 +556,11 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
         demote("raw_ip_url", "runtime code, no credential/env read")
     if "tls_disabled" in ids and not auto:
         demote("tls_disabled", "runtime option")
+    # virtualenv / editable installs / coverage write .pth files into the environment they are
+    # creating, from a function you call. Only a write that happens on its own is persistence.
+    if "persistence_pth" in ids and not auto:
+        demote("persistence_pth", "environment / install tool, called explicitly",
+               lambda f: run_lines is None or f["line"] not in run_lines)
     if "persistence_write" in ids and not auto:
         demote("persistence_write", "runtime installer (completions, PATH setup)")
     if "stealer" in ids:
@@ -515,14 +570,15 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
 
     # ---- combinations ---------------------------------------------------------------
     live = {f["id"] for f in local if f["severity"] != "INFO"}
-    exfil_dest = bool(EXFIL_RE.search(masked)) or bool(SUSPECT_RE.search(masked))
-    if "credential_read" in ids and has_net and (exfil_dest or RAWIP_RE.search(masked) or
+    suspect = any(h in low for h in SUSPECT_NEEDLES) and bool(SUSPECT_RE.search(masked))
+    exfil_dest = "exfil_host" in ids or suspect
+    if "credential_read" in ids and has_net and (exfil_dest or "raw_ip_url" in ids or
                                                  (auto and "dns_exfil" in live)):
         local.append(_item("CRITICAL", "credential_exfil", "Credential Exfiltration",
                            "Reads a credential store and sends to a collector / raw IP in the same file",
                            path, 0, "", "file-level combination"))
     if "env_walk" in ids and has_net and "env_exfil" not in live and (exfil_dest or (B64ENC_RE.search(masked) and
-                                                                                     (auto or ctx == CTX_STARTUP or SUSPECT_RE.search(masked)))):
+                                                                                     (auto or ctx == CTX_STARTUP or suspect))):
         local.append(_item("CRITICAL", "env_exfil", "Environment Exfiltration",
                            "Walks every environment variable, encodes it and sends it to a collector (ctx shape)",
                            path, 0, "", "file-level combination"))
@@ -530,12 +586,12 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
         local.append(_item("CRITICAL", "credential_exfil", "Credential Exfiltration over DNS",
                            "Reads a credential store and encodes data into DNS lookups (torchtriton shape)",
                            path, 0, "", "file-level combination"))
-    if "clipboard" in ids and CLIP_SET_RE.search(masked) and ADDR_RE.search(masked):
+    if "clipboard" in ids and CLIP_SET_RE.search(masked) and ADDR_RE.search(masked):  # gated: rare
         local.append(_item("HIGH", "clipper", "Crypto Clipper",
                            "Watches the clipboard and rewrites cryptocurrency addresses",
                            path, 0, "", "file-level combination"))
-    dyn = DYN_EXEC_RE.search(masked)
-    if DOWNLOAD_RE.search(masked) and CHMOD_RE.search(masked) and dyn and not CHECKSUM_RE.search(masked):
+    if (has_net and "chmod" in low and "process_spawn" in ids and not CHECKSUM_RE.search(masked)
+            and _near(masked, (DOWNLOAD_RE, CHMOD_RE, DYN_EXEC_RE), 30)):
         sev = "CRITICAL" if "miner" in live else "HIGH"
         local.append(_item(sev, "dropper", "Download & Execute Binary (dropper)",
                            "Downloads a file, marks it executable and runs it, with no checksum check" +
@@ -548,9 +604,6 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
                                path, 0, "", "file-level"))
 
     # ---- context escalation ---------------------------------------------------------
-    run_lines = None
-    if ctx in (CTX_IMPORT, "startup-module") and top:
-        run_lines = _toplevel_lines(top, masked.count("\n") + 1)
     for f in local:
         if f["severity"] == "INFO":
             continue
@@ -558,7 +611,7 @@ def _scan_text(text, path, findings, info, ctx=None, pkg=""):
         if auto:
             when = ctx
         elif run_lines is not None and (f["line"] in run_lines or (f["line"] == 0 and False)):
-            when = CTX_STARTUP if ctx == "startup-module" else CTX_IMPORT
+            when = {"startup-module": CTX_STARTUP, "install-module": CTX_INSTALL}.get(ctx, CTX_IMPORT)
         if not when:
             continue
         f["runs_at"] = when
@@ -649,7 +702,7 @@ def build_time_files(files):
             mod = (m.group(1) or m.group(2)).split(".")[0]
             f = mod_file(mod) or mod_file(mod, "src")
             if f and f not in out:
-                out[f] = CTX_INSTALL
+                out[f] = "install-module"  # imported by setup.py: its top level runs at build time
         for m in SETUP_EXECFILE_RE.finditer(txt):
             p = posixpath.normpath(m.group(1))
             if p in files:
@@ -813,11 +866,9 @@ def naive_verdict(sdist=None, wheel=None):
                 continue
             t = text[:3000000]
             low = t.lower()
-            for sev, pg, rxs in _GROUPS:
-                if sev in ("info", "low") or not any(nd in low for nd in pg["needles"]):
-                    continue
-                if any(rx.search(t) for rx in rxs):
-                    reasons.add(pg["id"])
+            gs = [g for g in _GROUPS if g[0] not in ("info", "low") and any(nd in low for nd in g[1]["needles"])]
+            for sev, pg, rxs, n, line, m in _matches(t, low, _newlines(t), gs):
+                reasons.add(pg["id"])
             for rx in _NAIVE_EXTRA:
                 if rx.search(t):
                     reasons.add("credential_or_exec")
@@ -854,7 +905,7 @@ def _get(url, timeout=60, tries=4, headers=None):
 class RangeFile(io.RawIOBase):
     """Seekable read-only view of a remote file over HTTP Range requests (block-cached), so a
     500 MB wheel can be listed and its .py/.pth members read without downloading the binaries."""
-    BLOCK = 1 << 20
+    BLOCK = 1 << 18
 
     def __init__(self, url, size):
         self.url, self.size, self.pos, self.cache, self.fetched = url, size, 0, {}, 0
@@ -880,10 +931,17 @@ class RangeFile(io.RawIOBase):
             if len(data) != b - a + 1:
                 raise IOError("server ignored Range request")
             self.fetched += len(data)
-            if len(self.cache) > 48:
-                self.cache.pop(next(iter(self.cache)))
             self.cache[i] = data
         return self.cache[i]
+
+    def prefetch(self, spans, workers=PARALLEL):
+        """Fetch the blocks covering [(start, end), ...] concurrently (per-connection throughput
+        is the bottleneck on lossy links, so a few parallel ranges are much faster)."""
+        need = sorted({i for a, b in spans for i in range(a // self.BLOCK, min(b, self.size - 1) // self.BLOCK + 1)}
+                      - set(self.cache))
+        if need:
+            with ThreadPoolExecutor(workers) as ex:
+                list(ex.map(self._block, need))
 
     def read(self, n=-1):
         if n is None or n < 0:
@@ -914,6 +972,9 @@ def _want(name):
 def files_from_zip(fileobj, strip_top=False):
     out = {}
     with zipfile.ZipFile(fileobj) as zf:
+        if isinstance(fileobj, RangeFile):
+            fileobj.prefetch([(zi.header_offset, zi.header_offset + 30 + len(zi.filename) + 2048 + zi.compress_size)
+                              for zi in zf.infolist() if not zi.is_dir() and zi.file_size <= MAX_FILE and _want(zi.filename)])
         for zi in zf.infolist():
             if zi.is_dir() or zi.file_size > MAX_FILE:
                 continue
@@ -1013,7 +1074,17 @@ def load_remote(u):
         return files_from_zip(RangeFile(u["url"], size))
     if size > MAX_SDIST:
         raise IOError("%s is %d MB (> %d MB cap)" % (fn, size >> 20, MAX_SDIST >> 20))
-    return files_from_archive(_get(u["url"], timeout=180), fn)
+    return files_from_archive(_get_parallel(u["url"], size), fn)
+
+
+def _get_parallel(url, size):
+    """Whole-file download; files over 1 MB are fetched as PARALLEL concurrent ranges."""
+    if size <= (1 << 20):
+        return _get(url, timeout=180)
+    rf = RangeFile(url, size)
+    rf.BLOCK = -(-size // PARALLEL)
+    rf.prefetch([(0, size - 1)])
+    return b"".join(rf.cache[i] for i in range(len(rf.cache)))
 
 
 def fetch_pypi(spec):
