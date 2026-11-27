@@ -34,6 +34,15 @@ EXPECT = {
     "mal-hatch-hook": ("CRITICAL", "credential_exfil"),           # hatch custom build hook
     "mal-env-dump-import": ("CRITICAL", "env_exfil"),
     "mal-setup-imported-module": ("CRITICAL", "exfil_host"),     # module setup.py imports
+    # shapes from the DataDog malicious-packages recall benchmark (RECALL.md)
+    "mal-depconf-beacon": ("CRITICAL", "recon_beacon"),           # 99.x.x dependency-confusion probe
+    "mal-install-hook-network": ("CRITICAL", "install_hook_network"),
+    "mal-blankobf-import": ("CRITICAL", "obfuscated_exec"),       # BlankOBF escaped-eval prologue
+    "mal-pyz-dropper-import": ("CRITICAL", "dropper"),            # 2026 compromised releases: /tmp/*.pyz
+    "mal-b64-layer-import": ("CRITICAL", "env_exfil"),            # payload only visible after decoding
+    "mal-ps-hidden-setup": ("CRITICAL", "download_execute"),      # hidden PowerShell dropper
+    "mal-fetch-node-import": ("CRITICAL", "download_execute"),    # curl body -> node -e at import
+    "mal-embedded-exe-setup": ("CRITICAL", "embedded_executable"),
 }
 # a finding the canary must carry, with the execution context that escalated it
 RUNS_AT = {
