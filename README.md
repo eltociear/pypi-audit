@@ -145,7 +145,10 @@ The dataset was mostly found *by* GuardDog, so it is biased toward GuardDog-styl
 pypi-audit still misses: install-time actions no rule models (git-cloning a stealer into the
 Startup folder), payloads in runtime functions of typosquatted library clones, cross-file
 download-then-run (the compromised ultralytics release), and stubs whose payload is a malicious
-dependency. **Method, miss classes and the precision re-check: [RECALL.md](RECALL.md).**
+dependency. The new rules added **no HIGH+ false positives** on 2,142 re-fetched benign packages
+(the top 1,200, the 176 install-time extras, and a fresh ranks 2,001-2,800 held-out, where
+1 / 767 is a pre-existing hit on red-team attack templates). **Method, miss classes and the
+precision re-check: [RECALL.md](RECALL.md).**
 
 ## How it differs from GuardDog
 

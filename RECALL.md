@@ -108,6 +108,12 @@ spot-checked by hand, so the boundaries between classes are approximate:
 | No payload in the sample's code | 9 | `setup.py` stubs whose only malicious part is `install_requires` on another malicious package, payloads in non-code data files |
 | Custom obfuscation not statically decoded | 3 | `eval(compile(<xor-decoded var>, '<string>', 'exec'))`, hex keystreams |
 
+Post-freeze change (loader only, disclosed): `0bbdffe` stops stripping wrapper directories
+at the distribution root (`setup.py` / `pyproject.toml` / `PKG-INFO` / `*.dist-info`). Before
+that commit, a local tree with no such root lost its in-package paths, which broke test-directory
+demotion in the CLI. Samples whose tree has a distribution root are unaffected. The recall
+numbers above were measured before it, and the samples have since been deleted.
+
 Known weakness found after the freeze, not fixed, so the held-out number stays clean: a file
 whose text matches **no** signature at all skips the combination rules. One tune sample
 (`chr()`-array strings appended to `~/.profile` from an install override) is missed because of
@@ -120,7 +126,7 @@ invisible to it by design. Pair it with a metadata check.
 
 Every rule change was re-checked on benign packages, using the FINDINGS.md method (latest sdist
 and wheel from PyPI, read into memory, build-time code of the sdist plus the whole wheel). The
-corpora were **re-fetched** for this run (2026-11-27), so package versions are newer than in
+corpora were **re-fetched** for this run (2026-11-27/28), so package versions are newer than in
 FINDINGS.md, and the old and new engines were run on the same bytes:
 
 - **Calibration set** (1,376): the original top 1,200 plus the 176 sdist-only / `.pth`-shipping
@@ -128,15 +134,24 @@ FINDINGS.md, and the old and new engines were run on the same bytes:
 - **Fresh benign held-out** (767): ranks 2,001-2,800 minus every package already used in
   calibration or in the original held-out. It was never looked at while tuning.
 
-**Status: in progress.** The network and CPU on the scan host are heavily loaded (about 170
-packages an hour), so the full corpus is still being fetched. Numbers so far, on the packages
-fetched and scanned with both engines:
+Both engines were run on the same fetched bytes. "Before" is the v0.1.0 engine (`e7332ec`), and
+"after" is the frozen engine (`45095b5`). Later commits change only the local-directory loader,
+not the PyPI path:
 
-| Benign set | Packages scanned so far | HIGH+ before | **HIGH+ after (frozen)** | MEDIUM before → after |
+| Benign set | Packages | HIGH+ before | **HIGH+ after** | MEDIUM before → after |
 | --- | --- | --- | --- | --- |
-| Calibration: extras (sdist-only / `.pth`) | 176 of 176 | 0 | **0** | 3 → 3 |
-| Calibration: top 1,200 | 199 of 1,200 | 0 | **0** | 1 → 1 |
-| Fresh held-out (ranks 2,001-2,800) | 36 of 767 | 0 | **0** | 0 → 0 |
+| Calibration: top 1,200 | 1,199 (1 fetch error: a 434 MB sdist-only package over the cap) | 0 | **0** | 3 → 4 |
+| Calibration: extras (sdist-only / `.pth`) | 176 | 0 | **0** | 3 → 3 |
+| **Fresh held-out** (ranks 2,001-2,800, never used before) | 767 | 1 | **1 (0.13%)** | 2 → 3 |
+
+**No HIGH+ regression on 2,142 benign packages.** The new MEDIUMs are two runtime
+download-and-launch paths (a browser-automation driver installer and a cloud CLI's extension
+installer). Both are `dropper` at MEDIUM, because the code runs only when called.
+
+The one fresh held-out HIGH+ is **not** new. Both engines flag it: an LLM red-teaming framework
+ships shell-injection attack *templates* (`rm -rf /` inside prompt strings under
+`red_team/.../shell_injection/template.py`), and the pre-existing `destructive` rule fires on
+them. It is reported here unfixed. Fixing it after looking at the held-out would spend that held-out.
 
 During tuning, two precision regressions were caught on this corpus and fixed before the freeze:
 a database driver's `setup.py` that downloads and unpacks its client library from an `install`
