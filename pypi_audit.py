@@ -1509,15 +1509,24 @@ def audit_pypi(spec, build_only=False, naive=False):
 ARCHIVE_EXT = (".whl", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".zip", ".tar")
 
 
+DIST_MARKERS = ("setup.py", "pyproject.toml", "setup.cfg", "PKG-INFO")
+
+
+def _is_dist_root(files):
+    return any(p in DIST_MARKERS or p.split("/", 1)[0].endswith((".dist-info", ".egg-info")) and "/" in p for p in files)
+
+
 def _strip_common(files):
-    """Drop wrapper directories every path shares (`dl-2024-x/x-1.0/setup.py` -> `setup.py`),
-    so the build model sees setup.py / pyproject.toml / *.dist-info at the root."""
-    while files:
-        heads = {p.split("/", 1)[0] for p in files}
-        if len(heads) != 1 or any("/" not in p for p in files):
-            break
-        files = {p.split("/", 1)[1]: t for p, t in files.items()}
-    return files
+    """Drop wrapper directories every path shares (`dl-2024-x/x-1.0/setup.py` -> `setup.py`), but
+    only down to a distribution root (setup.py / pyproject.toml / PKG-INFO / *.dist-info). A tree
+    with no such root is returned unchanged, so in-package paths (`pkg/tests/x.py`) are kept."""
+    cur = files
+    while cur and not _is_dist_root(cur):
+        heads = {p.split("/", 1)[0] for p in cur}
+        if len(heads) != 1 or any("/" not in p for p in cur):
+            return files
+        cur = {p.split("/", 1)[1]: t for p, t in cur.items()}
+    return cur or files
 
 
 def classify_tree(files):
@@ -1525,6 +1534,12 @@ def classify_tree(files):
     directory is an extracted wheel; one with setup.py / pyproject.toml at its root is an sdist;
     anything else is plain installed code (no build step)."""
     files = _strip_common(files)
+    heads = {p.split("/", 1)[0] for p in files if "/" in p}
+    if heads and heads <= {"sdist", "wheel"} and all("/" in p for p in files):
+        # a folder holding an unpacked sdist/ and/or wheel/ side by side (this repo's fixtures)
+        sd = {p[6:]: t for p, t in files.items() if p.startswith("sdist/")} or None
+        wh = {p[6:]: t for p, t in files.items() if p.startswith("wheel/")} or None
+        return sd, wh
     if any(p.split("/", 1)[0].endswith(".dist-info") for p in files if "/" in p):
         return None, files
     if any(p in ("setup.py", "pyproject.toml") for p in files):
