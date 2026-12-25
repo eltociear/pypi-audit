@@ -17,6 +17,17 @@ Nothing is installed and none of the package's code runs. The sdist and wheel ar
 into memory and read as text. Wheels over 4 MB are read with HTTP range requests, one member at
 a time, so a 500 MB GPU wheel costs only its `.py` files.
 
+## Use it from your coding agent
+
+```
+/plugin install pypi-audit --marketplace eltociear/supply-chain-audit     # Claude Code
+npx skills add eltociear/pypi-audit                                       # Codex, Cursor and others
+```
+
+Then ask, for example, *"Are these PyPI packages safe to install?"* The agent runs the scanner, reads the flagged code and explains
+what it found. For all 24 ecosystems at once, install
+[supply-chain-audit](https://github.com/eltociear/supply-chain-audit) instead.
+
 ## Why this exists
 
 `pip install` can run third-party code on your machine in four places before you call the
