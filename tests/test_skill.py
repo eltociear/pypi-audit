@@ -15,6 +15,14 @@ def read(*parts):
 
 
 class SkillTest(unittest.TestCase):
+    def test_documented_commands_are_preapproved(self):
+        text = read(SKILL, "SKILL.md")
+        allowed = re.search(r'Bash\((python3 .*) \*\)', text).group(1)
+        commands = [x for x in text.splitlines() if x.startswith("python3 ")]
+        self.assertTrue(commands)
+        for c in commands:
+            self.assertTrue(c.startswith(allowed + " "), c)
+
     def test_scanner_copy_is_current(self):
         self.assertEqual(read(ROOT, "pypi_audit.py"), read(SKILL, "scripts", "pypi_audit.py"),
                          "run: cp pypi_audit.py skills/pypi-audit/scripts/")
