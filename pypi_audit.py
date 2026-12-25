@@ -55,7 +55,7 @@ import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 INDEX = os.environ.get("PYPI_AUDIT_INDEX", "https://pypi.org/pypi").rstrip("/")
 CODE_EXT = (".py", ".pyw", ".sh", ".bash", ".ps1", ".bat", ".cmd")
@@ -1730,4 +1730,8 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    # A Windows pipe is cp1252 by default: one icon would crash the run and lose the whole report.
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     sys.exit(main())
